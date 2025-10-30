@@ -1,21 +1,38 @@
-import sqlite3
+import os
+import psycopg2
 from datetime import datetime
-
+from urllib.parse import urlparse
 
 class Database:
-    def __init__(self, db_name="taxi_bot.db"):
-        self.db_name = db_name
+    def __init__(self):
+        self.connection_string = self.get_connection_string()
         self.init_db()
+
+    def get_connection_string(self):
+        """Получаем строку подключения из переменных окружения"""
+        if os.getenv('DATABASE_URL'):
+            # Для Render PostgreSQL
+            db_url = os.getenv('DATABASE_URL')
+            if db_url.startswith('postgres://'):
+                db_url = db_url.replace('postgres://', 'postgresql://', 1)
+            return db_url
+        else:
+            # Для локальной разработки
+            return "postgresql://username:password@localhost/taxi_bot"
+
+    def get_connection(self):
+        """Создаем подключение к PostgreSQL"""
+        return psycopg2.connect(self.connection_string)
 
     def init_db(self):
         """Создаем таблицы если их нет"""
-        conn = sqlite3.connect(self.db_name)
+        conn = self.get_connection()
         cursor = conn.cursor()
 
         # Таблица проблем
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS problems (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id SERIAL PRIMARY KEY,
                 driver_id INTEGER NOT NULL,
                 driver_name TEXT NOT NULL,
                 car_brand TEXT NOT NULL,
@@ -23,7 +40,7 @@ class Database:
                 problem_type TEXT NOT NULL,
                 description TEXT NOT NULL,
                 status TEXT DEFAULT 'актуально',
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                created_at TIMESTAMP DEFAULT NOW(),
                 resolved_at TIMESTAMP NULL
             )
         ''')
@@ -33,28 +50,29 @@ class Database:
 
     def add_problem(self, driver_id, driver_name, car_brand, car_number, problem_type, description):
         """Добавляем новую проблему"""
-        conn = sqlite3.connect(self.db_name)
+        conn = self.get_connection()
         cursor = conn.cursor()
 
         cursor.execute('''
             INSERT INTO problems 
             (driver_id, driver_name, car_brand, car_number, problem_type, description)
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            RETURNING id
         ''', (driver_id, driver_name, car_brand, car_number, problem_type, description))
 
+        problem_id = cursor.fetchone()[0]
         conn.commit()
-        problem_id = cursor.lastrowid
         conn.close()
         return problem_id
 
     def get_problems(self, status=None):
         """Получаем проблемы (все или по статусу)"""
-        conn = sqlite3.connect(self.db_name)
+        conn = self.get_connection()
         cursor = conn.cursor()
 
         if status:
             cursor.execute('''
-                SELECT * FROM problems WHERE status = ? ORDER BY created_at DESC
+                SELECT * FROM problems WHERE status = %s ORDER BY created_at DESC
             ''', (status,))
         else:
             cursor.execute('SELECT * FROM problems ORDER BY created_at DESC')
@@ -65,15 +83,15 @@ class Database:
 
     def update_status(self, problem_id, status):
         """Обновляем статус проблемы"""
-        conn = sqlite3.connect(self.db_name)
+        conn = self.get_connection()
         cursor = conn.cursor()
 
         resolved_at = datetime.now() if status == 'решено' else None
 
         cursor.execute('''
             UPDATE problems 
-            SET status = ?, resolved_at = ?
-            WHERE id = ?
+            SET status = %s, resolved_at = %s
+            WHERE id = %s
         ''', (status, resolved_at, problem_id))
 
         conn.commit()
@@ -81,7 +99,7 @@ class Database:
 
     def get_stats(self):
         """Статистика по проблемам"""
-        conn = sqlite3.connect(self.db_name)
+        conn = self.get_connection()
         cursor = conn.cursor()
 
         cursor.execute('''
@@ -95,3 +113,22 @@ class Database:
         stats = cursor.fetchone()
         conn.close()
         return stats
+
+    def get_problem(self, problem_id):
+        """Получить конкретную проблему по ID"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+
+        cursor.execute('SELECT * FROM problems WHERE id = %s', (problem_id,))
+        problem = cursor.fetchone()
+        conn.close()
+        return problem
+
+    def delete_problem(self, problem_id):
+        """Удалить проблему"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+
+        cursor.execute('DELETE FROM problems WHERE id = %s', (problem_id,))
+        conn.commit()
+        conn.close()
